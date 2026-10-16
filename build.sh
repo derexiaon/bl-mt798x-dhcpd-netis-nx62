@@ -16,7 +16,7 @@ set -euo pipefail
 
 # Tested upstream commit. To update: build with UPSTREAM_REF=master, check the
 # result and put the new commit here.
-UPSTREAM_PINNED=43baf20d213a868a20efca36fbd24d1b8c12b909
+UPSTREAM_PINNED=e4cf4dc72d451dc7a86c9508390ad5a2e50743c4
 
 UPSTREAM_URL="${UPSTREAM_URL:-https://github.com/Yuzhii0718/bl-mt798x-dhcpd}"
 UPSTREAM_REF="${UPSTREAM_REF:-$UPSTREAM_PINNED}"
@@ -45,6 +45,12 @@ echo "upstream commit: $UPSTREAM_SHA"
 
 step "Apply patches"
 for p in "$TOP"/patches/*.patch; do
+	# Skip patches that upstream has merged in the meantime
+	if ! git -C "$SRC" apply --check "$p" 2>/dev/null &&
+	   git -C "$SRC" apply --reverse --check "$p" 2>/dev/null; then
+		echo "$(basename "$p"): already in upstream, skipped"
+		continue
+	fi
 	echo "$(basename "$p")"
 	git -C "$SRC" apply --check "$p" || {
 		echo "Patch $(basename "$p") does not apply to upstream $UPSTREAM_SHA" >&2

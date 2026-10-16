@@ -25,10 +25,11 @@ on:
       delete_old_releases:
         description: 'After publishing, delete all older releases and their tags'
         required: false
-        default: true
+        default: false
         type: boolean
   push:
-  # Weekly trial build against the latest upstream, to notice breakage early
+  # Weekly: if upstream master has new commits, build on it, publish a
+  # release and move UPSTREAM_PINNED in build.sh to that commit
   schedule:
     - cron: '17 3 * * 1'
 
@@ -45,7 +46,13 @@ jobs:
     outputs:
       matrix: ${{ steps.set.outputs.matrix }}
       upstream_ref: ${{ steps.set.outputs.upstream_ref }}
+      run_build: ${{ steps.set.outputs.run_build }}
+      upstream_changed: ${{ steps.set.outputs.upstream_changed }}
+      pinned: ${{ steps.set.outputs.pinned }}
     steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
       - id: set
         run: |
           case "${{ github.event.inputs.versions || 'SP2 + 2025' }}" in
@@ -53,14 +60,29 @@ jobs:
             '2025') echo 'matrix=["2025"]' >> "$GITHUB_OUTPUT" ;;
             *) echo 'matrix=["SP2","2025"]' >> "$GITHUB_OUTPUT" ;;
           esac
+          pinned=$(sed -n 's/^UPSTREAM_PINNED=//p' build.sh)
+          echo "pinned=$pinned" >> "$GITHUB_OUTPUT"
           if [ "${{ github.event_name }}" = "schedule" ]; then
-            echo 'upstream_ref=master' >> "$GITHUB_OUTPUT"
+            latest=$(git ls-remote https://github.com/Yuzhii0718/bl-mt798x-dhcpd refs/heads/master | cut -f1)
+            echo "pinned upstream: $pinned, upstream master: $latest"
+            echo "upstream_ref=$latest" >> "$GITHUB_OUTPUT"
+            if [ -n "$latest" ] && [ "$latest" != "$pinned" ]; then
+              echo 'upstream_changed=true' >> "$GITHUB_OUTPUT"
+              echo 'run_build=true' >> "$GITHUB_OUTPUT"
+            else
+              echo "No new upstream commits, nothing to do."
+              echo 'upstream_changed=false' >> "$GITHUB_OUTPUT"
+              echo 'run_build=false' >> "$GITHUB_OUTPUT"
+            fi
           else
             echo 'upstream_ref=${{ github.event.inputs.upstream_ref }}' >> "$GITHUB_OUTPUT"
+            echo 'upstream_changed=false' >> "$GITHUB_OUTPUT"
+            echo 'run_build=true' >> "$GITHUB_OUTPUT"
           fi
 
   build:
     needs: prepare
+    if: needs.prepare.outputs.run_build == 'true'
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -116,12 +138,17 @@ jobs:
           retention-days: 90
 
   release:
-    needs: build
-    if: github.event_name == 'workflow_dispatch' && github.event.inputs.release == 'true'
+    needs: [prepare, build]
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.release == 'true') ||
+      (github.event_name == 'schedule' && needs.prepare.outputs.upstream_changed == 'true')
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
       - name: Download artifacts
         uses: actions/download-artifact@v8
         with:
@@ -144,12 +171,48 @@ jobs:
           echo "tag=netis-nx62-$(date -u +%Y%m%d-%H%M)" >> "$GITHUB_OUTPUT"
           echo "upstream=$(cat upstream-commit.txt)" >> "$GITHUB_OUTPUT"
 
+      - name: Upstream changes since the previous release
+        id: changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NEW: ${{ steps.meta.outputs.upstream }}
+        run: |
+          # Upstream commit of the latest existing release (from its notes)
+          OLD=$(gh release view --json body --jq .body 2>/dev/null |
+                sed -n 's/^Upstream bl-mt798x-dhcpd: \([0-9a-f]\{40\}\).*/\1/p' | head -1)
+          echo "previous release upstream: ${OLD:-none}, this release: $NEW"
+          {
+            echo 'log<<EOF_LOG'
+            if [ -n "$OLD" ] && [ "$OLD" != "$NEW" ]; then
+              git init -q /tmp/up
+              git -C /tmp/up fetch -q --depth 200 https://github.com/Yuzhii0718/bl-mt798x-dhcpd "$NEW"
+              echo "Upstream changes since the previous release / изменения upstream с прошлого релиза:"
+              git -C /tmp/up log --format='- %h %s' "$OLD..FETCH_HEAD" 2>/dev/null ||
+                echo "- ${OLD:0:8}..${NEW:0:8}"
+            fi
+            echo 'EOF_LOG'
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Move UPSTREAM_PINNED to the released upstream commit
+        id: pin
+        if: github.event_name == 'schedule'
+        env:
+          NEW: ${{ steps.meta.outputs.upstream }}
+        run: |
+          sed -i "s/^UPSTREAM_PINNED=.*/UPSTREAM_PINNED=$NEW/" build.sh
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -am "build: update upstream to ${NEW:0:8}"
+          git push origin HEAD:${{ github.ref_name }}
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
       - name: Publish release
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: Netis NX62 bootloader ${{ steps.meta.outputs.tag }}
-          target_commitish: ${{ github.sha }}
+          target_commitish: ${{ steps.pin.outputs.sha || github.sha }}
           body: |
             Netis NX62 / Netcore N60 Pro: BL2 + FIP, multi-layout, no NMBM, DHCP + failsafe web UI.
             Layouts: `default` (stock, ubi 117248k) and `openwrt` (official OpenWrt 25.12+ / ImmortalWrt 24.10+ netcore_n60-pro, ubi 125440k).
@@ -159,6 +222,8 @@ jobs:
             Netis NX62 / Netcore N60 Pro: BL2 + FIP, multi-layout, без NMBM, DHCP + веб-интерфейс восстановления.
             Разметки: `default` (сток, ubi 117248k) и `openwrt` (официальный OpenWrt 25.12+ / ImmortalWrt 24.10+ netcore_n60-pro, ubi 125440k).
             Перед прошивкой прочитайте README-netis-nx62.ru.md. `netis_nx62-<версия>.zip` — оба образа, контрольные суммы и README.
+
+            ${{ steps.changes.outputs.log }}
           files: |
             dist/*.img
             dist/*.bin

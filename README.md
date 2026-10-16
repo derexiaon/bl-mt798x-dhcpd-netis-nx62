@@ -83,7 +83,7 @@ fit its partition, or a layout writes firmware to a partition other than `ubi`.
 4. *Publish a GitHub Release* additionally creates a release with the files
    (plus `netis_nx62-<version>.zip` with both images, for forums that don't
    accept `.bin`/`.img`);
-   *Delete older releases* removes the previous ones.
+   *Delete older releases* (off by default) removes the previous ones.
 5. Result — artifact `netis_nx62-bootloader-<version>`:
    - `netis_nx62-<version>-bl2.img` — BL2 (`bl2` partition);
    - `netis_nx62-<version>-fip.bin` — BL31 + U-Boot (`fip` partition);
@@ -99,15 +99,18 @@ VERSION=2025 ./build.sh       # ATF 2025
 UPSTREAM_REF=master ./build.sh
 ```
 
-### Updating upstream
+### Updating upstream and weekly releases
 
-- The tested upstream commit is set by `UPSTREAM_PINNED` in `build.sh`.
-- Every Monday the workflow tries to build on the latest upstream `master`.
-  A failure usually means upstream merged the patches (then delete them) or
-  changed the code they touch.
-- To move to a new version: build with `upstream_ref = master`, test the
-  bootloader and put the commit from `upstream-commit.txt` into
-  `UPSTREAM_PINNED`.
+- The upstream commit used for builds is `UPSTREAM_PINNED` in `build.sh`.
+- Every Monday the workflow checks upstream `master`. If there are new
+  commits, it builds on them, publishes a release (with the list of upstream
+  changes) and moves `UPSTREAM_PINNED` to that commit. If nothing changed,
+  nothing happens.
+- Patches already merged upstream are skipped automatically. If a build
+  fails, upstream changed the code the patches touch; GitHub e-mails the
+  failure and no release is published.
+- Releases are kept as history; the *Delete older releases* option of a
+  manual run is off by default.
 
 ## Before flashing
 
