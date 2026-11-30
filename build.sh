@@ -16,7 +16,7 @@ set -euo pipefail
 
 # Tested upstream commit. To update: build with UPSTREAM_REF=master, check the
 # result and put the new commit here.
-UPSTREAM_PINNED=e4cf4dc72d451dc7a86c9508390ad5a2e50743c4
+UPSTREAM_PINNED=7f47e14571c7473399ba3bbd35c2a705855021ca
 
 UPSTREAM_URL="${UPSTREAM_URL:-https://github.com/Yuzhii0718/bl-mt798x-dhcpd}"
 UPSTREAM_REF="${UPSTREAM_REF:-$UPSTREAM_PINNED}"
